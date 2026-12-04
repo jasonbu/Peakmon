@@ -2,11 +2,8 @@
 //  NetworkCollector.swift
 //  PeakmonCollectors
 //
-//  Collects system-wide network throughput (bytes/sec in/out) by
-//  querying `sysctl(NET_RT_IFLIST2)` for each interface's `if_data64`
-//  byte counters and diffing across calls. Only physical interfaces on the
-//  active external path are included so proxy/tunnel and side-channel
-//  interfaces do not change the measurement scope or get counted twice.
+//  Samples per-interface byte counters. The default retains the physical
+//  external path; an explicitly selected interface can also be a tunnel.
 //
 
 import Darwin
@@ -15,28 +12,53 @@ import Network
 import PeakmonCore
 
 public final class NetworkCollector: ResettableMetricCollector {
+    public static let manualInterfaceDefaultsKey = "networkManualInterfaceName"
     public let identifier = "net.host"
 
     private let state = ThroughputState()
     private let interfaceScope = ExternalInterfaceScope()
+    private let manualInterfaceName: @Sendable () -> String?
 
-    public init() {}
+    public init(manualInterfaceName: @escaping @Sendable () -> String? = { nil }) {
+        self.manualInterfaceName = manualInterfaceName
+    }
+
+    /// Lists active, non-loopback interfaces, including tunnels, for Settings.
+    public static func availableInterfaceNames() -> [String] {
+        guard let counters = try? readInterfaces() else { return [] }
+        return Set(counters.filter(\.isUp).map(\.name)).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
 
     public func collect() async throws -> [MetricSample] {
-        let interfaceIndices = await interfaceScope.currentInterfaceIndices()
-        let totals = try Self.aggregateBytes(interfaceIndices: interfaceIndices)
-        guard let rate = await state.observe(
-            rx: totals.rx,
-            tx: totals.tx,
-            scope: interfaceIndices,
-        ) else {
-            return []
+        let manual = manualInterfaceName().flatMap { $0.isEmpty ? nil : $0 }
+        let automaticIndices: Set<Int>
+        if manual == nil {
+            automaticIndices = await interfaceScope.currentInterfaceIndices()
+        } else {
+            automaticIndices = []
         }
+        let reading = try await state.read(
+            manual: manual,
+            automaticIndices: automaticIndices,
+            snapshot: Self.readInterfaces
+        )
         let now = Date.now
-        return [
-            MetricSample(kind: .netInRate, unit: .bytesPerSecond, value: rate.rx, timestamp: now),
-            MetricSample(kind: .netOutRate, unit: .bytesPerSecond, value: rate.tx, timestamp: now),
-        ]
+        switch reading {
+        case .warmingUp:
+            return []
+        case .unavailable:
+            return [
+                .unavailable(kind: .netInRate, unit: .bytesPerSecond, timestamp: now),
+                .unavailable(kind: .netOutRate, unit: .bytesPerSecond, timestamp: now),
+            ]
+        case let .rate(rx, tx):
+            return [
+                MetricSample(kind: .netInRate, unit: .bytesPerSecond, value: rx, timestamp: now),
+                MetricSample(kind: .netOutRate, unit: .bytesPerSecond, value: tx, timestamp: now),
+            ]
+        }
     }
 
     public func reset() async {
@@ -45,50 +67,56 @@ public final class NetworkCollector: ResettableMetricCollector {
 
     // MARK: - sysctl walk
 
-    private static func aggregateBytes(
-        interfaceIndices: Set<Int>,
-    ) throws -> (rx: UInt64, tx: UInt64) {
+    private static func readInterfaces() throws -> [NetworkInterfaceCounters] {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         var size = 0
         guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0 else {
             throw CollectorError.sysctlFailed(errno)
         }
+        guard size > 0 else { return [] }
         var buffer = [UInt8](repeating: 0, count: size)
         let rc = buffer.withUnsafeMutableBufferPointer { ptr in
             sysctl(&mib, u_int(mib.count), ptr.baseAddress, &size, nil, 0)
         }
         guard rc == 0 else { throw CollectorError.sysctlFailed(errno) }
 
-        var rx: UInt64 = 0
-        var tx: UInt64 = 0
-        buffer.withUnsafeBufferPointer { raw in
-            guard let base = raw.baseAddress else { return }
+        return buffer.withUnsafeBytes { raw in
+            var entries: [NetworkInterfaceCounters] = []
             var cursor = 0
-            while cursor < size {
-                let header = base.advanced(by: cursor)
-                    .withMemoryRebound(to: if_msghdr.self, capacity: 1) { $0.pointee }
-                let msgLen = Int(header.ifm_msglen)
-                if header.ifm_type == RTM_IFINFO2 {
-                    let if2 = base.advanced(by: cursor)
-                        .withMemoryRebound(to: if_msghdr2.self, capacity: 1) { $0.pointee }
-                    let flags = Int32(if2.ifm_flags)
-                    let isLoopback = (flags & IFF_LOOPBACK) != 0
-                    let isPhysical = if2.ifm_data.ifi_type == UInt8(IFT_ETHER)
-                        || if2.ifm_data.ifi_type == UInt8(IFT_CELLULAR)
-                    guard !isLoopback,
-                          isPhysical,
-                          interfaceIndices.contains(Int(if2.ifm_index))
-                    else {
-                        cursor += msgLen
-                        continue
-                    }
-                    rx &+= if2.ifm_data.ifi_ibytes
-                    tx &+= if2.ifm_data.ifi_obytes
+            let end = min(size, raw.count)
+            // Darwin routing messages share a 4-byte length/version/type prefix.
+            while end - cursor >= 4 {
+                let length = Int(raw.loadUnaligned(fromByteOffset: cursor, as: UInt16.self))
+                guard length >= 4, length <= end - cursor else { break }
+                defer { cursor += length }
+                guard raw[cursor + 3] == UInt8(RTM_IFINFO2),
+                      length >= MemoryLayout<if_msghdr2>.size
+                else { continue }
+                let info = raw.loadUnaligned(fromByteOffset: cursor, as: if_msghdr2.self)
+                let flags = Int32(info.ifm_flags)
+                guard (flags & IFF_LOOPBACK) == 0 else { continue }
+
+                let index = Int(info.ifm_index)
+                var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                let interface = name.withUnsafeMutableBufferPointer { storage -> String? in
+                    guard let address = storage.baseAddress,
+                          if_indextoname(UInt32(index), address) != nil
+                    else { return nil }
+                    return String(validatingCString: address)
                 }
-                cursor += msgLen
+                guard let interface else { continue }
+                let type = info.ifm_data.ifi_type
+                entries.append(NetworkInterfaceCounters(
+                    index: index,
+                    name: interface,
+                    isUp: (flags & IFF_UP) != 0,
+                    isPhysical: type == UInt8(IFT_ETHER) || type == UInt8(IFT_CELLULAR),
+                    rx: info.ifm_data.ifi_ibytes,
+                    tx: info.ifm_data.ifi_obytes
+                ))
             }
+            return entries
         }
-        return (rx, tx)
     }
 }
 
@@ -96,8 +124,8 @@ public final class NetworkCollector: ResettableMetricCollector {
 ///
 /// `NET_RT_IFLIST2` exposes counters for every interface, including bridge,
 /// AWDL, LLW, and tunnel devices. `NWPathMonitor` hides a VPN/TUN hop and
-/// reports the underlying Wi-Fi/Ethernet/cellular interface instead, which is
-/// the scope we want for a system network-throughput metric.
+/// reports the underlying Wi-Fi/Ethernet/cellular interface instead.
+/// This is the legacy physical scope used by the default selection.
 private final class ExternalInterfaceScope: @unchecked Sendable {
     private let monitor: NWPathMonitor
     private let queue = DispatchQueue(label: "com.crafcat7.Peakmon.network-path")
@@ -224,31 +252,24 @@ private final class ExternalInterfaceScope: @unchecked Sendable {
 }
 
 private actor ThroughputState {
-    private var lastRx: UInt64 = 0
-    private var lastTx: UInt64 = 0
-    private var lastTimestamp: Date?
-    private var lastScope: Set<Int>?
+    private var rates = NetworkInterfaceRates()
+    private let clock = ContinuousClock()
 
-    func observe(rx: UInt64, tx: UInt64, scope: Set<Int>) -> (rx: Double, tx: Double)? {
-        let now = Date()
-        defer {
-            lastRx = rx
-            lastTx = tx
-            lastTimestamp = now
-            lastScope = scope
-        }
-        guard let last = lastTimestamp, lastScope == scope else { return nil }
-        let dt = now.timeIntervalSince(last)
-        guard dt > 0 else { return nil }
-        let dr = rx >= lastRx ? rx &- lastRx : 0
-        let dw = tx >= lastTx ? tx &- lastTx : 0
-        return (rx: Double(dr) / dt, tx: Double(dw) / dt)
+    func read(
+        manual: String?,
+        automaticIndices: Set<Int>,
+        snapshot: @Sendable () throws -> [NetworkInterfaceCounters]
+    ) throws -> NetworkRateReading {
+        let interfaces = try snapshot()
+        return rates.observe(
+            interfaces,
+            at: clock.now,
+            manual: manual,
+            automaticIndices: automaticIndices
+        )
     }
 
     func reset() {
-        lastRx = 0
-        lastTx = 0
-        lastTimestamp = nil
-        lastScope = nil
+        rates = NetworkInterfaceRates()
     }
 }

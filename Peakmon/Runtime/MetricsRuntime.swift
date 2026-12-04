@@ -158,7 +158,13 @@ final class MetricsRuntime {
                 DemandGatedCollector(demand: .cpu, collector: CPUCollector(), gate: collectorDemandGate),
                 DemandGatedCollector(demand: .memory, collector: MemoryCollector(), gate: collectorDemandGate),
                 DemandGatedCollector(demand: .disk, collector: DiskCollector(), gate: collectorDemandGate),
-                DemandGatedCollector(demand: .network, collector: NetworkCollector(), gate: collectorDemandGate),
+                DemandGatedCollector(
+                    demand: .network,
+                    collector: NetworkCollector(manualInterfaceName: {
+                        UserDefaults.standard.string(forKey: NetworkCollector.manualInterfaceDefaultsKey)
+                    }),
+                    gate: collectorDemandGate
+                ),
             ],
             interval: cadence.fast,
             sampleSink: historySink,

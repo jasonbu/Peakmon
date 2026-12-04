@@ -22,6 +22,7 @@
 //  when the scene moved into `MainWindow/`.
 //
 
+import PeakmonCollectors
 import PeakmonCore
 import PeakmonUI
 import ServiceManagement
@@ -73,6 +74,8 @@ struct GeneralPage: View {
     @AppStorage(AppSurfacePreferences.menuBarEnabledKey) private var menuBarEnabled = true
     @AppStorage(AppSurfacePreferences.popoverEnabledKey) private var popoverEnabled = true
     @AppStorage(AppLanguage.storageKey) private var languageRawValue = AppLanguage.default.rawValue
+    @AppStorage(NetworkCollector.manualInterfaceDefaultsKey) private var networkInterface = ""
+    @State private var networkInterfaces: [String] = []
     @State private var loginController = LaunchAtLoginController()
 
     private var version: String {
@@ -105,6 +108,35 @@ struct GeneralPage: View {
                             }
                             .labelsHidden()
                             .fixedSize()
+                        }
+
+                        Divider()
+
+                        settingsGroupLabel("NETWORK")
+
+                        HStack {
+                            Text("Network source")
+                            Spacer()
+                            Picker("Network source", selection: $networkInterface) {
+                                Text("Automatic (physical path)").tag("")
+                                ForEach(networkInterfaces, id: \.self) { name in
+                                    Text(verbatim: name).tag(name)
+                                }
+                                if !networkInterface.isEmpty && !networkInterfaces.contains(networkInterface) {
+                                    Text("\(networkInterface) (unavailable)").tag(networkInterface)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                        Text("Choose a tunnel to measure its traffic instead of the underlying physical connection.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        .task {
+                            while !Task.isCancelled {
+                                networkInterfaces = NetworkCollector.availableInterfaceNames()
+                                try? await Task.sleep(for: .seconds(2))
+                            }
                         }
 
                         Divider()

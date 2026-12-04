@@ -1,6 +1,56 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Network source" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络来源"
+          }
+        }
+      }
+    },
+    "NETWORK" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络"
+          }
+        }
+      }
+    },
+    "Choose a tunnel to measure its traffic instead of the underlying physical connection." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择隧道接口，统计它的流量而不是底层物理链路的流量。"
+          }
+        }
+      }
+    },
+    "Automatic (physical path)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动（物理链路）"
+          }
+        }
+      }
+    },
+    "%@ (unavailable)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（不可用）"
+          }
+        }
+      }
+    },
     "" : {
 
     },

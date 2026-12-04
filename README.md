@@ -47,6 +47,8 @@ brew install crafcat7/cellar/peakmon
 
 **Customization** — enable or disable the menu bar and popover, toggle and reorder dashboard cards, pick per-card accent colors, and choose which metrics appear in the menu bar.
 
+**Network source** — open **Settings → General → Monitoring** to select a network interface (for example, a VPN tunnel) instead of the automatic physical path. A missing manual interface shows an unavailable rate, not zero, and does not fall back to Wi-Fi. The choice applies to all network displays; historical data collected before a source change retains its original measurement scope.
+
 ## Data sources
 
 All data stays on-device. No network requests.

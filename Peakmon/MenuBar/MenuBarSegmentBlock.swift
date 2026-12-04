@@ -365,11 +365,12 @@ struct MenuBarSegmentBlock: View {
 
     @ViewBuilder
     private func dualRateView(prefixes: (String, String), kindA: MetricKind, kindB: MetricKind) -> some View {
-        let a = store.latest(for: kindA)?.value ?? 0
-        let b = store.latest(for: kindB)?.value ?? 0
+        let a = store.latest(for: kindA)?.value
+        let b = store.latest(for: kindB)?.value
+        let isNetwork = kindA == .netInRate && kindB == .netOutRate
         VStack(alignment: .leading, spacing: 0) {
-            rateRow(prefix: prefixes.0, value: a)
-            rateRow(prefix: prefixes.1, value: b)
+            rateRow(prefix: prefixes.0, value: isNetwork ? a : (a ?? 0))
+            rateRow(prefix: prefixes.1, value: isNetwork ? b : (b ?? 0))
         }
         .font(.system(size: 8, weight: .medium).monospacedDigit())
         .frame(width: SegmentMetrics.rateValueWidth, alignment: .leading)
@@ -381,11 +382,11 @@ struct MenuBarSegmentBlock: View {
     /// horizontally as the digit string shortens (e.g. when a rate
     /// drops from "1.2M" to "  9K").
     @ViewBuilder
-    private func rateRow(prefix: String, value: Double) -> some View {
+    private func rateRow(prefix: String, value: Double?) -> some View {
         HStack(spacing: 0) {
             Text(prefix)
                 .frame(width: SegmentMetrics.ratePrefixWidth, alignment: .leading)
-            Text(Self.shortRate(value))
+            Text(value.map(Self.shortRate) ?? "—")
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
